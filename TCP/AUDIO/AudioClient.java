@@ -1,11 +1,11 @@
-package EXP12;
+package TCP.AUDIO;
 
 import java.io.*;
 import java.net.*;
 import java.nio.file.*;
 import java.util.Scanner;
 
-public class FileTransferClient {
+public class AudioClient {
 
    private static final int PORT = 5002;
 

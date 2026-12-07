@@ -1,10 +1,10 @@
-package EXP12;
+package TCP.AUDIO;
 
 import java.io.*;
 import java.net.*;
 import java.nio.file.*;
 
-public class FileTransferServer {
+public class AudioServer {
 
    private static final int PORT = 5002;
    private static final String SAVE_DIR = "received_files";
