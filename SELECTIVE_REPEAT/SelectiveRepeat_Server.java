@@ -1,106 +1,67 @@
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.nio.charset.StandardCharsets;
-import java.util.Scanner;
-import java.util.Set;
-import java.util.TreeSet;
+import java.net.*;
+import java.util.*;
 
 public class SelectiveRepeat_Server {
-    private static final int PORT = 3334;
+    static DatagramSocket s;
+    static InetAddress addr;
+    static int port;
 
-    public static void main(String[] args) {
-        Set<Integer> receivedFrames = new TreeSet<>();
-        try (DatagramSocket socket = new DatagramSocket(PORT); Scanner input = new Scanner(System.in)) {
-            System.out.println("Selective Repeat receiver listening on UDP port " + PORT + "...");
-            InetAddress clientAddress = null;
-            int clientPort = -1, sequenceSpace = -1, totalFrames = -1;
-            int ackNumber = 1;
-            boolean started = false;
+    public static void main(String[] a) throws Exception {
+        s = new DatagramSocket(3334);
+        Set<Integer> got = new TreeSet<>();            // buffered frames (kept even if out of order)
+        int space = 0, total = 0, win = 0, ack = 1;    // ack = sender's current base
+        System.out.println("Selective Repeat receiver listening on UDP port 3334...");
 
-            while (true) {
-                DatagramPacket packet = receivePacket(socket);
-                String message = packetText(packet);
-                if (message.startsWith("START:")) {
-                    String[] parts = message.split(":");
-                    if (parts.length != 3) continue;
-                    try {
-                        int bits = Integer.parseInt(parts[1]);
-                        int count = Integer.parseInt(parts[2]);
-                        if (bits < 1 || bits > 10 || count < 1) continue;
-                        clientAddress = packet.getAddress();
-                        clientPort = packet.getPort();
-                        sequenceSpace = 1 << bits;
-                        totalFrames = count;
-                        ackNumber = 1;
-                        receivedFrames.clear();
-                        started = true;
-                        send(socket, "READY", clientAddress, clientPort);
-                        System.out.println("\nClient connected. Window size: " + (sequenceSpace - 1)
-                                + ", total frames: " + totalFrames + "\n");
-                    } catch (NumberFormatException ignored) { }
+                try (Scanner in = new Scanner(System.in)) {
+                    while (true) {
+            DatagramPacket p = new DatagramPacket(new byte[2048], 2048);
+            s.receive(p);
+            String[] f = new String(p.getData(), 0, p.getLength()).trim().split(":");
+
+            if (f[0].equals("START")) {
+                space = 1 << Integer.parseInt(f[1]);
+                win = space - 1;
+                total = Integer.parseInt(f[2]);
+                ack = 1;
+                got.clear();
+                addr = p.getAddress();
+                port = p.getPort();
+                send("READY");
+                System.out.println("\nClient connected. Sequence space: " + space + ", window size: " + win + ", total frames: " + total + "\n");
+            } else if (addr == null) {
+                continue;
+            } else if (f[0].equals("END")) {
+                System.out.println("\n========== RECEIVER DONE ==========\nTotal unique frames received: " + got.size() + " / " + total);
+                System.out.println(got.size() == total ? "All frames received successfully." : "Some frames are still missing.");
+                break;
+            } else if (f[0].equals("DATA")) {
+                int frame = Integer.parseInt(f[1]);
+                boolean isNew = got.add(frame);
+                System.out.println("Received frame " + frame + " | Sequence No: " + f[2] + " | Data Bit: " + f[3]
+                        + (isNew ? "" : "  (duplicate - retransmission)"));
+            } else if (f[0].equals("BATCH_END") && ack <= total) {
+                System.out.println("\nCurrent window: " + ack + "-" + Math.min(total, ack + win - 1));
+                if (!got.contains(ack)) {              // can't ACK a frame that never arrived
+                    send("NACK:" + ack);
+                    System.out.println("Frame " + ack + " not received. NACK " + ack + " sent.\n");
                     continue;
                 }
-                if (!started || !packet.getAddress().equals(clientAddress) || packet.getPort() != clientPort) continue;
-                if ("END".equals(message)) {
-                    printCompletion(receivedFrames, totalFrames);
-                    break;
-                }
-                if (!message.startsWith("DATA:") && !"BATCH_END".equals(message)) continue;
-
-                if (message.startsWith("DATA:")) {
-                    String[] fields = message.split(":");
-                    if (fields.length != 4 || !fields[3].matches("[01]")) continue;
-                    try {
-                        int frame = Integer.parseInt(fields[1]);
-                        int seq = Integer.parseInt(fields[2]);
-                        int bit = Integer.parseInt(fields[3]);
-                        if (frame < 1 || frame > totalFrames || seq != (frame - 1) % sequenceSpace) continue;
-                        System.out.println("Received frame " + frame + " | Sequence No: " + seq
-                                + " | Data Bit: " + bit);
-                        receivedFrames.add(frame);
-                    } catch (NumberFormatException ignored) { }
-                    continue;
-                }
-
-                System.out.println();
-                System.out.print("Send ACK " + ackNumber + "? (yes/no): ");
-                String answer = input.nextLine().trim();
-                if (answer.equalsIgnoreCase("yes") || answer.equalsIgnoreCase("y")) {
-                    send(socket, "ACK:" + ackNumber, clientAddress, clientPort);
-                    System.out.println("ACK " + ackNumber + " sent.\n");
-                    ackNumber++;
+                System.out.print("Send ACK " + ack + "? (yes/no): ");
+                if (in.nextLine().trim().matches("(?i)y|yes")) {
+                    send("ACK:" + ack);
+                    System.out.println("ACK " + ack + " sent.\n");
+                    ack++;
                 } else {
-                    send(socket, "NACK:" + ackNumber, clientAddress, clientPort);
-                    System.out.println("ACK " + ackNumber + " not sent; requested frame will be retransmitted.\n");
+                    send("NACK:" + ack);
+                    System.out.println("ACK " + ack + " not sent; sender will retransmit only frame " + ack + ".\n");
                 }
             }
-        } catch (Exception e) {
-            System.out.println("Server error: " + e.getMessage());
-            e.printStackTrace();
-        }
+                    }
+                }
     }
 
-    private static void printCompletion(Set<Integer> receivedFrames, int totalFrames) {
-        System.out.println("\n========== RECEIVER DONE ==========");
-        System.out.println("Total unique frames received: " + receivedFrames.size() + " / " + totalFrames);
-        if (receivedFrames.size() == totalFrames) System.out.println("All frames received successfully.");
-        else System.out.println("Some frames are still missing.");
-    }
-
-    private static DatagramPacket receivePacket(DatagramSocket socket) throws Exception {
-        byte[] buffer = new byte[2048];
-        DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-        socket.receive(packet);
-        return packet;
-    }
-
-    private static String packetText(DatagramPacket packet) {
-        return new String(packet.getData(), packet.getOffset(), packet.getLength(), StandardCharsets.UTF_8).trim();
-    }
-
-    private static void send(DatagramSocket socket, String message, InetAddress address, int port) throws Exception {
-        byte[] data = message.getBytes(StandardCharsets.UTF_8);
-        socket.send(new DatagramPacket(data, data.length, address, port));
+    static void send(String m) throws Exception {
+        byte[] d = m.getBytes();
+        s.send(new DatagramPacket(d, d.length, addr, port));
     }
 }
